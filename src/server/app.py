@@ -9,6 +9,8 @@ Powers the Chrome Extension with:
 
 import sys
 import os
+import math
+import numpy as np
 from contextlib import asynccontextmanager
 from typing import Optional, List
 
@@ -223,7 +225,7 @@ async def predict(req: PredictRequest):
         # Neighbor nodes (IPs, NS) have unknown labels -> assign uninformative neutral log-prior
         # [log(0.5), log(0.5)] so they don't artificially force the query node to benign
         if num_sub > 1 and sub_ei.shape[1] > 0:
-            log_priors = torch.full((num_sub, 2), float(np.log(0.5)), device=DEVICE)
+            log_priors = torch.full((num_sub, 2), math.log(0.5), device=DEVICE)
             log_priors[0] = query_log_prior
             log_beliefs = MODEL.bp_layer(log_priors, sub_ei, sub_et)
             graph_phish_prob = float(log_beliefs.exp()[0, 1].cpu())
