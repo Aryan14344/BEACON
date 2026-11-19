@@ -34,7 +34,11 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from src.models.deep_phishbp import DeepPhishBPHybrid, batch_tokenize_urls, MAX_URL_LEN
+# Optimize cuDNN stability for Ampere laptop GPUs (RTX 2050)
+torch.backends.cudnn.benchmark = False
+torch.backends.cudnn.deterministic = True
+
+from src.models.deep_phishbp import DeepPhishBPHybrid, batch_tokenize_urls, MAX_URL_LEN, VOCAB_SIZE
 from src.features.lexical import extract_url_features, FEATURE_NAMES
 from src.eval.metrics import evaluate
 
