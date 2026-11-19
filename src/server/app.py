@@ -25,12 +25,14 @@ if REPO_ROOT not in sys.path:
 from src.pipeline.dns_resolver import resolve_domain
 from src.features.lexical import extract_url_features, FEATURE_NAMES
 from src.models.bp_layer import PhishBPHybridH3
+from src.models.deep_phishbp import DeepPhishBPHybrid, batch_tokenize_urls
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 N_FEATURES = len(FEATURE_NAMES)
-NUM_REL = 3        # url→domain(0), domain→ip(1), domain→ns(2)
-MODEL: Optional[PhishBPHybridH3] = None
+NUM_REL = 2
+MODEL = None
+IS_DEEP_MODEL = False
 
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
@@ -57,15 +59,32 @@ class PredictResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global MODEL
-    ckpt = os.path.join(REPO_ROOT, "checkpoints", "h3_trained.pt")
-    
-    if os.path.exists(ckpt):
-        state_dict = torch.load(ckpt, map_location=DEVICE, weights_only=True)
-        # Dynamically infer dimensions from the saved checkpoint weights
+    global MODEL, IS_DEEP_MODEL
+    deep_ckpt = os.path.join(REPO_ROOT, "checkpoints", "deep_phishbp_trained.pt")
+    h3_ckpt = os.path.join(REPO_ROOT, "checkpoints", "h3_trained.pt")
+
+    if os.path.exists(deep_ckpt):
+        try:
+            ckpt_data = torch.load(deep_ckpt, map_location=DEVICE, weights_only=False)
+            MODEL = DeepPhishBPHybrid(
+                num_features=N_FEATURES,
+                char_embed_dim=64,
+                char_out_dim=256,
+                tabular_hidden=64,
+                num_relations=2,
+                bp_iters=5,
+                damping=0.5
+            ).to(DEVICE)
+            MODEL.load_state_dict(ckpt_data["model_state_dict"])
+            IS_DEEP_MODEL = True
+            print(f"Loaded Deep Char-CNN PhishBP checkpoint: {deep_ckpt} (1.2M params) ✓")
+        except Exception as e:
+            print(f"Error loading deep checkpoint: {e}")
+
+    if MODEL is None and os.path.exists(h3_ckpt):
+        state_dict = torch.load(h3_ckpt, map_location=DEVICE, weights_only=True)
         h_dim = state_dict["encoder.0.weight"].shape[0]
         n_rel = state_dict["bp_layer.log_psi"].shape[0]
-        
         MODEL = PhishBPHybridH3(
             in_features=N_FEATURES,
             hidden_dim=h_dim,
@@ -74,8 +93,10 @@ async def lifespan(app: FastAPI):
             damping=0.5,
         ).to(DEVICE)
         MODEL.load_state_dict(state_dict)
-        print(f"Loaded checkpoint: {ckpt} (hidden_dim={h_dim}, num_relations={n_rel})")
-    else:
+        IS_DEEP_MODEL = False
+        print(f"Loaded H3 checkpoint: {h3_ckpt} (hidden_dim={h_dim}, num_relations={n_rel}) ✓")
+
+    if MODEL is None:
         MODEL = PhishBPHybridH3(
             in_features=N_FEATURES,
             hidden_dim=64,
@@ -188,9 +209,15 @@ async def predict(req: PredictRequest):
 
     # --- Step 4: Inference ---
     with torch.no_grad():
-        # 1. Feature encoder output for query URL
-        query_log_prior = F.log_softmax(MODEL.encoder(x.unsqueeze(0)), dim=-1)[0]
-        feature_phish_prob = float(query_log_prior.exp()[1].cpu())
+        # 1. Feature encoder output for query URL (Char-CNN or Tabular MLP)
+        if IS_DEEP_MODEL:
+            char_t = batch_tokenize_urls([url]).to(DEVICE)
+            tab_t = x.unsqueeze(0)
+            query_log_prior = MODEL.predict_priors(char_t, tab_t)[0]
+            feature_phish_prob = float(query_log_prior.exp()[1].cpu())
+        else:
+            query_log_prior = F.log_softmax(MODEL.encoder(x.unsqueeze(0)), dim=-1)[0]
+            feature_phish_prob = float(query_log_prior.exp()[1].cpu())
 
         # 2. Local BP graph message passing
         # Neighbor nodes (IPs, NS) have unknown labels -> assign uninformative neutral log-prior

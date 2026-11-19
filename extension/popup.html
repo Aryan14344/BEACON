@@ -4,112 +4,185 @@
   <meta charset="UTF-8">
   <title>PhishBP Guardian</title>
   <style>
+    * { box-sizing: border-box; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      width: 320px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      width: 340px;
       margin: 0;
-      padding: 16px;
-      background: #fdfdfd;
-      color: #2c3e50;
+      padding: 14px;
+      background: #0f172a;
+      color: #f1f5f9;
     }
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      border-bottom: 1px solid #ecf0f1;
+      border-bottom: 1px solid #1e293b;
       padding-bottom: 10px;
       margin-bottom: 12px;
     }
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
-      color: #1a252f;
+      color: #38bdf8;
+      letter-spacing: -0.3px;
     }
     .badge {
-      padding: 4px 10px;
-      border-radius: 12px;
-      font-size: 12px;
-      font-weight: bold;
-      color: white;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
     }
-    .badge-green { background: #27ae60; }
-    .badge-yellow { background: #f39c12; }
-    .badge-red { background: #c0392b; }
+    .badge-green { background: #15803d; color: #bbf7d0; }
+    .badge-yellow { background: #b45309; color: #fef08a; }
+    .badge-red { background: #b91c1c; color: #fecaca; }
+
     .card {
-      background: white;
-      border: 1px solid #e2e8f0;
+      background: #1e293b;
+      border: 1px solid #334155;
       border-radius: 8px;
       padding: 12px;
-      margin-bottom: 12px;
-      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+      margin-bottom: 10px;
     }
     .label {
       font-size: 11px;
       text-transform: uppercase;
-      color: #7f8c8d;
+      color: #94a3b8;
       font-weight: 600;
       margin-bottom: 4px;
     }
     .val {
       font-size: 13px;
       word-break: break-all;
-      font-family: monospace;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      color: #f8fafc;
+    }
+    .score-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 8px;
     }
     .score-bar {
       height: 8px;
-      background: #e2e8f0;
+      background: #334155;
       border-radius: 4px;
       overflow: hidden;
       margin-top: 6px;
     }
     .score-fill {
       height: 100%;
-      transition: width 0.3s ease;
+      transition: width 0.4s ease;
+    }
+    .telemetry-row {
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-top: 4px;
+      display: flex;
+      justify-content: space-between;
     }
     .risk-list {
       margin: 6px 0 0 0;
       padding-left: 18px;
-      font-size: 12px;
-      color: #c0392b;
-    }
-    .footer {
       font-size: 11px;
-      color: #95a5a6;
+      color: #f87171;
+    }
+    .risk-list li { margin-bottom: 2px; }
+
+    .btn {
+      width: 100%;
+      padding: 7px;
+      background: #0284c7;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 4px;
+      transition: background 0.2s;
+    }
+    .btn:hover { background: #0369a1; }
+    .btn:disabled { background: #475569; cursor: not-allowed; }
+
+    .offline-box {
+      background: #450a0a;
+      border: 1px solid #991b1b;
+      border-radius: 6px;
+      padding: 10px;
+      font-size: 12px;
+      color: #fca5a5;
+      margin-bottom: 10px;
+    }
+
+    .footer {
+      font-size: 10px;
+      color: #64748b;
       text-align: center;
-      margin-top: 10px;
+      margin-top: 8px;
     }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="title">PhishBP Guard</div>
+    <div class="title-group">
+      <span>🛡️</span>
+      <span class="title">PhishBP Guard</span>
+    </div>
     <div id="verdict-badge" class="badge badge-green">SAFE</div>
   </div>
 
-  <div class="card">
-    <div class="label">Target Domain</div>
-    <div id="domain-val" class="val">--</div>
-    <div class="label" style="margin-top: 8px;">Phishing Risk Probability</div>
-    <div id="score-val" style="font-weight: bold; font-size: 14px;">0%</div>
-    <div class="score-bar">
-      <div id="score-fill" class="score-fill" style="width: 0%; background: #27ae60;"></div>
+  <div id="offline-card" class="offline-box" style="display: none;">
+    <strong>⚠️ Inference Engine Offline</strong>
+    <div id="offline-msg" style="margin-top: 4px; font-size: 11px;">Server is not reachable on http://127.0.0.1:8000.</div>
+  </div>
+
+  <div id="status-card">
+    <div class="card">
+      <div class="label">Current Hostname</div>
+      <div id="domain-val" class="val">Connecting...</div>
+
+      <div class="score-row">
+        <span class="label" style="margin: 0;">AI Threat Probability</span>
+        <span id="score-val" style="font-weight: 700; font-size: 13px;">0%</span>
+      </div>
+      <div class="score-bar">
+        <div id="score-fill" class="score-fill" style="width: 0%; background: #15803d;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Graph Infrastructure Telemetry</div>
+      <div class="telemetry-row">
+        <span>DNS Verification:</span>
+        <strong id="dns-status" style="color: #38bdf8;">Querying...</strong>
+      </div>
+      <div class="telemetry-row">
+        <span>A Records (IPs):</span>
+        <span id="ip-val" class="val" style="font-size: 11px;">None</span>
+      </div>
+      <div class="telemetry-row">
+        <span>Nameservers:</span>
+        <span id="ns-val" class="val" style="font-size: 11px;">None</span>
+      </div>
+    </div>
+
+    <div id="risk-card" class="card" style="display: none; border-color: #7f1d1d; background: #1c1917;">
+      <div class="label" style="color: #ef4444;">🚨 Flagged Security Anomalies</div>
+      <ul id="risk-list" class="risk-list"></ul>
     </div>
   </div>
 
-  <div class="card">
-    <div class="label">Infrastructure Telemetry (BP × HGT)</div>
-    <div style="font-size: 12px; margin-top: 4px;">
-      <div>DNS Status: <strong id="dns-status">Resolved</strong></div>
-      <div>IP Endpoints: <span id="ip-val" class="val">None</span></div>
-    </div>
-  </div>
+  <button id="rescan-btn" class="btn">Re-Scan Active Page</button>
 
-  <div id="risk-card" class="card" style="display: none;">
-    <div class="label" style="color: #c0392b;">Detected Anomalies</div>
-    <ul id="risk-list" class="risk-list"></ul>
-  </div>
-
-  <div class="footer">PhishBP Research • Belief Propagation × GNN</div>
+  <div class="footer">PhishBP • Char-CNN & Differentiable BP • RTX 2050 CUDA</div>
 
   <script src="popup.js"></script>
 </body>
