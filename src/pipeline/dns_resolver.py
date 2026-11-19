@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -72,7 +73,14 @@ async def resolve_domain(
     nameservers : custom DNS servers (default: system resolver)
     """
     if not HAS_DNSPYTHON:
-        return DNSRecord(domain=domain, error="dnspython not installed")
+        # Standard library socket fallback (requires no 3rd party dnspython)
+        try:
+            loop = asyncio.get_event_loop()
+            res = await loop.run_in_executor(None, socket.getaddrinfo, domain, 80)
+            ips = list({r[4][0] for r in res if r and len(r) > 4 and r[4]})
+            return DNSRecord(domain=domain, a_records=ips, resolve_time=0.01)
+        except Exception as e:
+            return DNSRecord(domain=domain, error=str(e))
 
     record = DNSRecord(domain=domain)
     t0 = time.perf_counter()

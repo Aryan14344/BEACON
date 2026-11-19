@@ -45,13 +45,12 @@ try:
 except ImportError:
     HAS_TLDEXTRACT = False
 
-# Common brand names that appear in typosquatting attacks
-KNOWN_BRANDS = {
+# Target brand names commonly impersonated in phishing subdomains
+TARGET_BRANDS = {
     "paypal", "google", "microsoft", "apple", "amazon", "facebook",
     "netflix", "instagram", "linkedin", "twitter", "chase", "wellsfargo",
     "bankofamerica", "citibank", "ebay", "dropbox", "icloud", "outlook",
-    "office365", "signin", "account", "secure", "login", "verify",
-    "update", "confirm", "support", "helpdesk",
+    "office365", "binance", "metamask", "coinbase", "walmart", "adobe",
 }
 
 FEATURE_NAMES = [
@@ -162,11 +161,11 @@ def extract_url_features(url: str, dns_record=None) -> np.ndarray:
     feat[FEATURE_INDEX["url_path_length"]] = len(parsed["path"])
     feat[FEATURE_INDEX["n_query_params"]]  = parsed.get("n_params", 0)
 
-    # Brand in subdomain (typosquat indicator)
+    # Brand in subdomain (typosquat indicator: brand in subdomain but NOT in parent registered domain)
     sub_lower = subdomain.lower()
-    feat[FEATURE_INDEX["brand_in_subdomain"]] = float(
-        any(brand in sub_lower for brand in KNOWN_BRANDS)
-    )
+    reg_lower = reg_domain.lower()
+    is_typosquat = any(b in sub_lower and b not in reg_lower for b in TARGET_BRANDS)
+    feat[FEATURE_INDEX["brand_in_subdomain"]] = float(is_typosquat)
 
     # Longest word in domain (split on - and .)
     tokens = re.split(r"[-.]", domain_part)
