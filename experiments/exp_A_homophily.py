@@ -253,54 +253,47 @@ def train_gnn(model, node_x, edge_index, labels, train_mask, n_epochs=60, lr=1e-
     return model
 
 
-def train_h3(model, data, train_mask, n_epochs=60, lr=1e-3):
+def train_h3(model, node_x, edge_index, edge_type, labels, train_mask, n_epochs=60, lr=0.008):
     model = model.to(DEVICE)
-    opt   = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
-
-    # Build hetero edges for H3
-    edge_index_dict = {}
-    for etype in data.edge_types:
-        edge_index_dict[etype] = data[etype].edge_index.to(DEVICE)
-
-    x_d  = data["url"].x.to(DEVICE)
-    y_d  = data["url"].y.to(DEVICE)
+    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
+    x_d = node_x.to(DEVICE)
+    ei_d = edge_index.to(DEVICE)
+    et_d = edge_type.to(DEVICE)
+    y_d = labels.to(DEVICE)
     tm_d = train_mask.to(DEVICE)
 
     for _ in range(n_epochs):
         model.train()
         opt.zero_grad()
-        out  = model(x_d, edge_index_dict)
-        loss = F.cross_entropy(out[tm_d], y_d[tm_d])
+        log_beliefs = model(x_d, ei_d, et_d)
+        loss = F.nll_loss(log_beliefs[tm_d], y_d[tm_d])
         loss.backward()
         opt.step()
     model.eval()
     return model
 
 
-def run_bp(edge_index, edge_type, labels, train_mask, n_classes=2, n_relations=3):
+def run_bp(edge_index, edge_type, labels, train_mask, n_relations=3):
     """Run Loopy BP with seed priors from training labels."""
     N = labels.shape[0]
-    # Build seed priors
-    priors   = torch.full((N, n_classes), 1.0 / n_classes)
+    log_priors = torch.zeros(N, 2)
+    conf = 10.0
     for i in range(N):
         if train_mask[i] and labels[i] >= 0:
-            priors[i, labels[i]] = 0.95
-            priors[i, 1 - labels[i]] = 0.05
+            lbl = int(labels[i].item())
+            log_priors[i] = torch.tensor([-conf, conf]) if lbl == 1 else torch.tensor([conf, -conf])
 
-    # Build potential tensors per relation
-    potentials = {}
-    for r in range(n_relations):
-        mask = (edge_type == r)
-        if mask.sum() == 0:
-            continue
-        ei_r = edge_index[:, mask]
-        # Simple homophily potential
-        psi  = homophily_potential(h=0.85, n_classes=n_classes)
-        potentials[r] = (ei_r, psi)
-
-    bp  = LoopyBP(n_nodes=N, n_classes=n_classes, n_iters=15, damping=0.5)
-    out = bp(priors, potentials)  # [N, n_classes]
-    return out
+    potentials = [homophily_potential(strength=2.0) for _ in range(n_relations)]
+    bp_graph = BPGraph(
+        num_nodes=N,
+        edge_index=edge_index,
+        edge_type=edge_type,
+        log_priors=log_priors,
+        num_rel=n_relations,
+        potentials=potentials,
+    )
+    bp = LoopyBP(max_iter=15, damping=0.5)
+    return bp.infer(bp_graph)  # [N] phishing probabilities
 
 
 # ── Single-run evaluation ─────────────────────────────────────────────────────
@@ -362,60 +355,64 @@ def run_one(
         results["LightGBM"] = evaluate(y_true, y_score)
     except Exception as e:
         logger.warning(f"LightGBM failed: {e}")
-        results["LightGBM"] = {"roc_auc": float("nan")}
+        results["LightGBM"] = None
 
     # ── Loopy BP ──────────────────────────────────────────────────────────────
     try:
-        bp_out   = run_bp(edge_index, edge_type, labels, global_train)
-        bp_score = bp_out[test_global_idx, 1].numpy()
+        bp_out = run_bp(edge_index, edge_type, labels, global_train)
+        bp_score = bp_out[test_global_idx].numpy()
         results["LoopyBP"] = evaluate(y_true, bp_score)
     except Exception as e:
         logger.warning(f"LoopyBP failed: {e}")
-        results["LoopyBP"] = {"roc_auc": float("nan")}
+        results["LoopyBP"] = None
 
     # ── GraphSAGE ─────────────────────────────────────────────────────────────
+    sage_all_logits = None
     try:
         sage = GraphSAGEModel(in_channels=in_dim, hidden_channels=64,
-                               out_channels=2, num_layers=2, dropout=0.3)
+                              out_channels=2, num_layers=2, dropout=0.3)
         sage = train_gnn(sage, node_x, edge_index, labels, global_train, n_epochs)
         with torch.no_grad():
-            sage_out   = sage(node_x.to(DEVICE), edge_index.to(DEVICE))
-            sage_score = torch.softmax(sage_out, dim=-1)[test_global_idx.to(DEVICE), 1].cpu().numpy()
+            sage_all_logits = sage(node_x.to(DEVICE), edge_index.to(DEVICE))
+            sage_probs_2d = torch.softmax(sage_all_logits, dim=-1)
+            sage_score = sage_probs_2d[test_global_idx.to(DEVICE), 1].cpu().numpy()
         results["GraphSAGE"] = evaluate(y_true, sage_score)
     except Exception as e:
         logger.warning(f"GraphSAGE failed: {e}")
-        results["GraphSAGE"] = {"roc_auc": float("nan")}
+        results["GraphSAGE"] = None
 
     # ── H1 Hybrid (GNN + BP post-hoc) ────────────────────────────────────────
     try:
-        sage2 = GraphSAGEModel(in_channels=in_dim, hidden_channels=64,
-                                out_channels=2, num_layers=2, dropout=0.3)
-        sage2 = train_gnn(sage2, node_x, edge_index, labels, global_train, n_epochs)
-        h1    = H1Hybrid(gnn=sage2, n_bp_iters=10, damping=0.5)
-        with torch.no_grad():
-            h1_out   = h1(node_x.to(DEVICE), edge_index.to(DEVICE), labels.to(DEVICE), global_train.to(DEVICE))
-            h1_score = torch.softmax(h1_out, dim=-1)[test_global_idx.to(DEVICE), 1].cpu().numpy()
-        results["H1-Hybrid"] = evaluate(y_true, h1_score)
+        if sage_all_logits is None:
+            raise RuntimeError("GraphSAGE unavailable for H1")
+        gnn_log_priors = torch.log(torch.softmax(sage_all_logits, dim=-1) + 1e-8).cpu()
+        conf = 10.0
+        for idx in global_train.nonzero(as_tuple=True)[0]:
+            lbl = int(labels[idx].item())
+            gnn_log_priors[idx] = torch.tensor([-conf, conf]) if lbl == 1 else torch.tensor([conf, -conf])
+
+        h1 = H1Hybrid(num_relations=3, max_iter=12, damping=0.5, strength=1.5)
+        h1_probs = h1.infer(gnn_log_priors, edge_index, edge_type).cpu().numpy()
+        results["H1-Hybrid"] = evaluate(y_true, h1_probs[test_global_idx.numpy()])
     except Exception as e:
         logger.warning(f"H1-Hybrid failed: {e}")
-        results["H1-Hybrid"] = {"roc_auc": float("nan")}
+        results["H1-Hybrid"] = None
 
-    # ── H3 Hybrid (PhishBP, end-to-end) ──────────────────────────────────────
+    # ── H3 Hybrid (PhishBP, end-to-end GNN + Differentiable BP) ──────────────
     try:
         n_rel = 3
-        h3    = PhishBPHybridH3(
-            in_dim=in_dim, hidden_dim=64, n_classes=2,
-            n_relations=n_rel, n_bp_iters=10, dropout=0.3,
+        h3 = PhishBPHybridH3(
+            in_features=in_dim, hidden_dim=64,
+            num_relations=n_rel, bp_iters=5, damping=0.5, use_gnn=True, dropout=0.3,
         )
-        h3    = train_h3(h3, data, url_train, n_epochs)
+        h3 = train_h3(h3, node_x, edge_index, edge_type, labels, global_train, n_epochs)
         with torch.no_grad():
-            ei_dict = {et: data[et].edge_index.to(DEVICE) for et in data.edge_types}
-            h3_out  = h3(data["url"].x.to(DEVICE), ei_dict)
-            h3_score = torch.softmax(h3_out, dim=-1)[test_local_idx.to(DEVICE), 1].cpu().numpy()
+            h3_out = h3(node_x.to(DEVICE), edge_index.to(DEVICE), edge_type.to(DEVICE))
+            h3_score = h3_out.exp()[test_global_idx.to(DEVICE), 1].cpu().numpy()
         results["H3-PhishBP"] = evaluate(y_true, h3_score)
     except Exception as e:
         logger.warning(f"H3-PhishBP failed: {e}")
-        results["H3-PhishBP"] = {"roc_auc": float("nan")}
+        results["H3-PhishBP"] = None
 
     return results
 

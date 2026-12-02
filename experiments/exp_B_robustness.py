@@ -147,10 +147,67 @@ def run_robustness_study(data_path="data/processed/hetero_graph.pt"):
     logger.info("\nLearned Relation Potentials Ψ_r in H3:")
     rel_names = ["url_resolves_to_domain", "domain_resolves_to_ip", "domain_uses_ns"]
     learned_psi = h3.bp_layer.log_psi.detach().cpu().numpy()
-    for r, name in enumerate(rel_names):
+    for r, name in enumerate(rel_names[: learned_psi.shape[0]]):
         diag_strength = (learned_psi[r, 0, 0] + learned_psi[r, 1, 1]) / 2.0
         off_diag = (learned_psi[r, 0, 1] + learned_psi[r, 1, 0]) / 2.0
         logger.info(f"  Relation '{name}': Homophily Potentials Diag={diag_strength:.3f}, OffDiag={off_diag:.3f}")
+
+    # Sweep MimicIP attack intensity for publication curve + Psi heatmap
+    intensities = [0.0, 0.10, 0.20, 0.35, 0.50]
+    sweep_res = {"LightGBM": [], "GraphSAGE": [], "H3 Hybrid": []}
+    for eps in intensities:
+        cur_data = apply_mimicip_attack(raw_data, attack_ratio=eps, seed=42) if eps > 0 else raw_data
+        cur_ei, cur_et, _, _, _, _, _ = extract_unified_graph(cur_data)
+        cur_ei_d, cur_et_d = cur_ei.to(device), cur_et.to(device)
+
+        sweep_res["LightGBM"].append(evaluate(y_test, lgb_clean.predict_proba(X_test)[:, 1]).roc_auc)
+        with torch.no_grad():
+            sage_p = torch.sigmoid(sage(x_dev, cur_ei_d))[test_idx_t].cpu().numpy()
+            h3_p = h3(x_dev, cur_ei_d, cur_et_d).exp()[test_idx_t, 1].cpu().numpy()
+        sweep_res["GraphSAGE"].append(evaluate(y_test, sage_p).roc_auc)
+        sweep_res["H3 Hybrid"].append(evaluate(y_test, h3_p).roc_auc)
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from pathlib import Path
+
+        Path("results").mkdir(exist_ok=True)
+
+        fig, ax = plt.subplots(figsize=(6.5, 4.2))
+        for m, marker, color in [("LightGBM", "s", "#2196F3"), ("GraphSAGE", "o", "#4CAF50"), ("H3 Hybrid", "*", "#F44336")]:
+            ax.plot([int(e * 100) for e in intensities], sweep_res[m], marker=marker, linewidth=1.8, markersize=7, label=m, color=color)
+        ax.set_title("MimicIP Attack Robustness Sweep (RQ3)")
+        ax.set_xlabel("MimicIP Poisoned Domain Ratio (%)")
+        ax.set_ylabel("ROC-AUC")
+        ax.grid(alpha=0.3)
+        ax.legend()
+        plt.tight_layout()
+        plt.savefig("results/exp_B_robustness.png", dpi=150, bbox_inches="tight")
+        plt.close()
+
+        n_r = learned_psi.shape[0]
+        fig, axes = plt.subplots(1, n_r, figsize=(4.2 * n_r, 3.6))
+        if n_r == 1:
+            axes = [axes]
+        for r in range(n_r):
+            im = axes[r].imshow(learned_psi[r], cmap="RdBu_r", vmin=-2.5, vmax=2.5)
+            axes[r].set_title(rel_names[r] if r < len(rel_names) else f"rel_{r}", fontsize=10)
+            axes[r].set_xticks([0, 1])
+            axes[r].set_yticks([0, 1])
+            axes[r].set_xticklabels(["Benign", "Phish"])
+            axes[r].set_yticklabels(["Benign", "Phish"])
+            for i in range(2):
+                for j in range(2):
+                    axes[r].text(j, i, f"{learned_psi[r, i, j]:.2f}", ha="center", va="center", color="black", fontweight="bold")
+        fig.colorbar(im, ax=axes, shrink=0.8)
+        fig.suptitle("Learned Log-Compatibility Potentials log(Ψ_r)", fontsize=12)
+        plt.savefig("results/psi_heatmaps.png", dpi=150, bbox_inches="tight")
+        plt.close()
+        logger.info("Saved figures -> results/exp_B_robustness.png, results/psi_heatmaps.png")
+    except Exception as e:
+        logger.warning(f"Could not save Experiment B plots: {e}")
 
 
 if __name__ == "__main__":

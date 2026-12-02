@@ -80,7 +80,8 @@ function renderData(data) {
   document.getElementById("domain-val").textContent = data.domain || "--";
 
   const pct = Math.round((data.phishing_score || 0) * 100);
-  document.getElementById("score-val").textContent = `${pct}%`;
+  const scoreVal = document.getElementById("score-val");
+  scoreVal.textContent = `${pct}%`;
 
   const fill = document.getElementById("score-fill");
   fill.style.width = `${pct}%`;
@@ -89,12 +90,20 @@ function renderData(data) {
   badge.textContent = data.verdict;
   badge.className = `badge badge-${data.badge_color}`;
 
+  const verdictSub = document.getElementById("verdict-sub");
+
   if (data.badge_color === "red") {
     fill.style.background = "#D32F2F";
+    scoreVal.style.color = "#F87171";
+    if (verdictSub) verdictSub.textContent = "High Phishing Threat";
   } else if (data.badge_color === "yellow") {
     fill.style.background = "#F57C00";
+    scoreVal.style.color = "#FBBF24";
+    if (verdictSub) verdictSub.textContent = "Potential Risk / Caution";
   } else {
-    fill.style.background = "#388E3C";
+    fill.style.background = "#2E7D32";
+    scoreVal.style.color = "#4ADE80";
+    if (verdictSub) verdictSub.textContent = "Verified Safe / Clean";
   }
 
   // DNS Telemetry

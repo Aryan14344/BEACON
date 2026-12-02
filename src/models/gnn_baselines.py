@@ -44,9 +44,10 @@ class HeteroHGT(nn.Module):
     Heterogeneous Graph Transformer (HGT) for multi-relational graphs:
     Node types: URL, Domain, IP, Nameserver, ASN
     """
-    def __init__(self, metadata, in_channels_dict: dict, hidden_channels: int = 64, out_channels: int = 1, num_heads: int = 4, num_layers: int = 2, dropout: float = 0.2):
+    def __init__(self, metadata, in_channels_dict: dict, hidden_channels: int = 64, out_channels: int = 1, num_heads: int = 4, num_layers: int = 2, dropout: float = 0.2, target_type: str = 'domain'):
         super().__init__()
         self.node_types, self.edge_types = metadata
+        self.target_type = target_type
         self.lin_dict = nn.ModuleDict()
         for node_type, in_dim in in_channels_dict.items():
             self.lin_dict[node_type] = Linear(in_dim, hidden_channels)
@@ -69,7 +70,7 @@ class HeteroHGT(nn.Module):
             h_dict = conv(h_dict, edge_index_dict)
             h_dict = {key: F.dropout(F.relu(val), p=self.dropout, training=self.training) for key, val in h_dict.items()}
 
-        # Predict target node type logits (e.g. 'domain' or 'url')
-        target_repr = h_dict.get('domain', list(h_dict.values())[0])
+        # Predict target node type logits (default 'domain' or configured target_type)
+        target_repr = h_dict.get(self.target_type, h_dict.get('domain', list(h_dict.values())[0]))
         logits = self.out_lin(target_repr).squeeze(-1)
         return logits, h_dict

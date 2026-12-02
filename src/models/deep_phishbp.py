@@ -13,7 +13,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.models.bp_layer import BPMessagePassingLayer
+from src.models.bp_layer import BPMessagePassingLayer, ResidualSAGEEncoder
 
 
 # Printable ASCII character vocabulary for URL tokenization
@@ -140,57 +140,59 @@ class DeepPhishBPHybrid(nn.Module):
         # Stream 2: Tabular DNS/Lexical Stream
         self.tabular_encoder = nn.Sequential(
             nn.Linear(num_features, tabular_hidden),
-            nn.BatchNorm1d(tabular_hidden),
+            nn.LayerNorm(tabular_hidden),
             nn.GELU(),
-            nn.Dropout(0.25)
+            nn.Dropout(0.25),
         )
 
-        # Fusion Head
+        # Graph Fusion Head (Residual GraphSAGE over fused multi-modal representations)
         combined_dim = char_out_dim + tabular_hidden
-        self.fusion_head = nn.Sequential(
-            nn.Linear(combined_dim, 128),
-            nn.LayerNorm(128),
-            nn.GELU(),
-            nn.Dropout(0.3),
-            nn.Linear(128, 64),
-            nn.GELU(),
-            nn.Linear(64, 2)  # Benign vs Phishing Prior Logits
+        self.gnn_fusion = ResidualSAGEEncoder(
+            in_features=combined_dim,
+            hidden_dim=128,
+            dropout=0.3,
         )
 
         # Stream 3: Differentiable BP Message Passing Layer
         self.bp_layer = BPMessagePassingLayer(
             num_relations=num_relations,
             num_iterations=bp_iters,
-            damping=damping
+            damping=damping,
         )
+
+        # Post-hoc temperature scaling parameter (1.0 = unscaled)
+        self.temperature = nn.Parameter(torch.ones(1))
+
+    def encode_priors(
+        self,
+        x_char: torch.Tensor,
+        x_tab: torch.Tensor,
+        edge_index: torch.Tensor,
+    ) -> torch.Tensor:
+        char_feat = self.char_encoder(x_char)
+        tab_feat = self.tabular_encoder(x_tab)
+        fused = torch.cat([char_feat, tab_feat], dim=-1)
+        logits = self.gnn_fusion(fused, edge_index)
+        return F.log_softmax(logits / self.temperature.clamp(min=0.1), dim=-1)
 
     def forward(
         self,
         x_char: torch.Tensor,
         x_tab: torch.Tensor,
         edge_index: torch.Tensor,
-        edge_type: torch.Tensor
+        edge_type: torch.Tensor,
     ) -> torch.Tensor:
         """
-        Forward pass through Dual-Stream Encoder and Differentiable BP.
+        Forward pass through Dual-Stream Char-CNN + Tabular + Residual GraphSAGE + Differentiable BP.
         """
-        # 1. Compute multi-modal node priors
-        char_feat = self.char_encoder(x_char)
-        tab_feat = self.tabular_encoder(x_tab)
-        fused = torch.cat([char_feat, tab_feat], dim=-1)
-        log_priors = F.log_softmax(self.fusion_head(fused), dim=-1)
-
-        # 2. Refine beliefs over relational graph topology
+        log_priors = self.encode_priors(x_char, x_tab, edge_index)
         if edge_index.size(1) > 0:
             log_beliefs = self.bp_layer(log_priors, edge_index, edge_type)
         else:
             log_beliefs = log_priors
-
         return log_beliefs
 
     def predict_priors(self, x_char: torch.Tensor, x_tab: torch.Tensor) -> torch.Tensor:
-        """Single-node prior inference without graph overhead."""
-        char_feat = self.char_encoder(x_char)
-        tab_feat = self.tabular_encoder(x_tab)
-        fused = torch.cat([char_feat, tab_feat], dim=-1)
-        return F.log_softmax(self.fusion_head(fused), dim=-1)
+        """Single-node prior inference without graph edges."""
+        empty_ei = torch.zeros((2, 0), dtype=torch.long, device=x_char.device)
+        return self.encode_priors(x_char, x_tab, empty_ei)

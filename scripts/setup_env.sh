@@ -2,11 +2,13 @@
 # ═══════════════════════════════════════════════════════════════
 #  PhishBP — Environment Setup using UV (Python 3.12 + PyTorch cu121)
 #  Run this in your terminal:
-#    bash /home/aryan/ML_DS_Pro/phishbp/scripts/setup_env.sh
+#    bash scripts/setup_env.sh
 # ═══════════════════════════════════════════════════════════════
 set -e
 
-cd /home/aryan/ML_DS_Pro/phishbp
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
 
 echo "▶ Step 1: Cleaning previous broken venv"
 rm -rf .venv
@@ -14,8 +16,8 @@ rm -rf .venv
 echo "▶ Step 2: Creating clean Python 3.12 venv with uv"
 uv venv --python 3.12 .venv
 
-PYTHON="/home/aryan/ML_DS_Pro/phishbp/.venv/bin/python"
-PIP="/home/aryan/ML_DS_Pro/phishbp/.venv/bin/pip"
+PYTHON="$REPO_ROOT/.venv/bin/python"
+PIP="$REPO_ROOT/.venv/bin/pip"
 
 echo "▶ Step 3: Installing PyTorch 2.3.0 + cu121 into Python 3.12 venv"
 uv pip install \
@@ -66,5 +68,6 @@ $PYTHON -m pytest tests/ -v
 echo ""
 echo "════════════════════════════════════════════════════"
 echo "  All set! To activate your environment:"
-echo "    source /home/aryan/ML_DS_Pro/phishbp/.venv/bin/activate"
+echo "    source $REPO_ROOT/.venv/bin/activate.fish   # (Fish)"
+echo "    source $REPO_ROOT/.venv/bin/activate        # (Bash)"
 echo "════════════════════════════════════════════════════"

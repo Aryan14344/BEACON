@@ -101,6 +101,7 @@ def run_benchmark(data_path="data/processed/hetero_graph.pt", n_seeds=3, epochs=
         "LightGBM (Feature-only)": [],
         "Loopy BP (Pure Graph)": [],
         "GraphSAGE": [],
+        "HeteroHGT": [],
         "H1 Hybrid (GNN+BP)": [],
         "H2 Hybrid (C&S)": [],
         "H3 Hybrid (Learnable BP end-to-end)": [],
@@ -188,6 +189,46 @@ def run_benchmark(data_path="data/processed/hetero_graph.pt", n_seeds=3, epochs=
         all_results["GraphSAGE"].append(
             evaluate(y_true=y_test, y_score=sage_test_probs, method="GraphSAGE", window=0, seed=seed)
         )
+
+        # -------------------------------------------------------------
+        # 3b. Heterogeneous GNN Baseline: HeteroHGT
+        # -------------------------------------------------------------
+        try:
+            import copy
+            from torch_geometric.transforms import ToUndirected
+            h_data = ToUndirected()(copy.deepcopy(data))
+            x_dict = {nt: h_data[nt].x.float().to(device) for nt in h_data.node_types}
+            ei_dict = {et: h_data[et].edge_index.to(device) for et in h_data.edge_types}
+            in_ch_dict = {nt: x_dict[nt].shape[1] for nt in h_data.node_types}
+            hgt = HeteroHGT(
+                metadata=h_data.metadata(),
+                in_channels_dict=in_ch_dict,
+                hidden_channels=32,
+                out_channels=1,
+                num_heads=2,
+                num_layers=2,
+                dropout=0.2,
+                target_type="url",
+            ).to(device)
+            hgt_opt = torch.optim.Adam(hgt.parameters(), lr=0.008, weight_decay=1e-4)
+            local_train_t = torch.tensor(train_idx - url_start, dtype=torch.long, device=device)
+            local_test_np = test_idx - url_start
+            hgt.train()
+            for _ in range(epochs):
+                hgt_opt.zero_grad()
+                hgt_logits, _ = hgt(x_dict, ei_dict)
+                loss = F.binary_cross_entropy_with_logits(hgt_logits[local_train_t], y_train_t)
+                loss.backward()
+                hgt_opt.step()
+            hgt.eval()
+            with torch.no_grad():
+                hgt_logits, _ = hgt(x_dict, ei_dict)
+                hgt_probs = torch.sigmoid(hgt_logits).cpu().numpy()[local_test_np]
+            all_results["HeteroHGT"].append(
+                evaluate(y_true=y_test, y_score=hgt_probs, method="HeteroHGT", window=0, seed=seed)
+            )
+        except Exception as e:
+            logger.warning(f"HeteroHGT skipped/failed: {e}")
 
         # -------------------------------------------------------------
         # 4. H1 Hybrid: GNN Logits -> Loopy BP Refinement

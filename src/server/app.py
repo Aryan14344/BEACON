@@ -91,24 +91,27 @@ async def lifespan(app: FastAPI):
     if os.path.exists(deep_ckpt):
         try:
             ckpt_data = torch.load(deep_ckpt, map_location=DEVICE, weights_only=False)
+            n_rel = ckpt_data.get("num_relations", 3)
             MODEL = DeepPhishBPHybrid(
-                num_features=N_FEATURES,
+                num_features=ckpt_data.get("num_features", N_FEATURES),
                 char_embed_dim=64,
                 char_out_dim=256,
                 tabular_hidden=64,
-                num_relations=2,
+                num_relations=n_rel,
                 bp_iters=5,
-                damping=0.5
+                damping=0.5,
             ).to(DEVICE)
             MODEL.load_state_dict(ckpt_data["model_state_dict"])
+            MODEL.eval()
             IS_DEEP_MODEL = True
-            print(f"Loaded Deep Char-CNN PhishBP checkpoint: {deep_ckpt} (1.2M params) ✓")
+            print(f"Loaded Deep PhishBP checkpoint: {deep_ckpt} (num_relations={n_rel}) ✓")
         except Exception as e:
             print(f"Error loading deep checkpoint: {e}")
 
     if MODEL is None and os.path.exists(h3_ckpt):
         state_dict = torch.load(h3_ckpt, map_location=DEVICE, weights_only=True)
-        h_dim = state_dict["encoder.0.weight"].shape[0]
+        use_gnn = "encoder.input_proj.weight" in state_dict
+        h_dim = state_dict["encoder.input_proj.weight"].shape[0] if use_gnn else state_dict["encoder.0.weight"].shape[0]
         n_rel = state_dict["bp_layer.log_psi"].shape[0]
         MODEL = PhishBPHybridH3(
             in_features=N_FEATURES,
@@ -116,10 +119,12 @@ async def lifespan(app: FastAPI):
             num_relations=n_rel,
             bp_iters=4,
             damping=0.5,
+            use_gnn=use_gnn,
         ).to(DEVICE)
         MODEL.load_state_dict(state_dict)
+        MODEL.eval()
         IS_DEEP_MODEL = False
-        print(f"Loaded H3 checkpoint: {h3_ckpt} (hidden_dim={h_dim}, num_relations={n_rel}) ✓")
+        print(f"Loaded H3 checkpoint: {h3_ckpt} (hidden_dim={h_dim}, num_relations={n_rel}, gnn={use_gnn}) ✓")
 
     if MODEL is None:
         MODEL = PhishBPHybridH3(
@@ -249,19 +254,18 @@ async def predict(req: PredictRequest):
 
     # --- Step 4: Inference ---
     with torch.no_grad():
-        # 1. Feature encoder output for query URL (Char-CNN or Tabular MLP)
+        # 1. Feature/GNN encoder output for query URL
         if IS_DEEP_MODEL:
             char_t = batch_tokenize_urls([url]).to(DEVICE)
             tab_t = x.unsqueeze(0)
             query_log_prior = MODEL.predict_priors(char_t, tab_t)[0]
-            feature_phish_prob = float(query_log_prior.exp()[1].cpu())
         else:
-            query_log_prior = F.log_softmax(MODEL.encoder(x.unsqueeze(0)), dim=-1)[0]
-            feature_phish_prob = float(query_log_prior.exp()[1].cpu())
+            empty_ei = torch.zeros((2, 0), dtype=torch.long, device=DEVICE)
+            query_log_prior = MODEL.encode_priors(x.unsqueeze(0), empty_ei)[0]
+        feature_phish_prob = float(query_log_prior.exp()[1].cpu())
 
         # 2. Local BP graph message passing
         # Neighbor nodes (IPs, NS) have unknown labels -> assign uninformative neutral log-prior
-        # [log(0.5), log(0.5)] so they don't artificially force the query node to benign
         if num_sub > 1 and sub_ei.shape[1] > 0:
             log_priors = torch.full((num_sub, 2), math.log(0.5), device=DEVICE)
             log_priors[0] = query_log_prior
@@ -270,34 +274,25 @@ async def predict(req: PredictRequest):
         else:
             graph_phish_prob = feature_phish_prob
 
-        # Base model phishing probability
+        # Calibrated model phishing probability
         phish_prob = 0.6 * graph_phish_prob + 0.4 * feature_phish_prob
 
-    # --- Step 5: Risk factors & Heuristic Calibration ---
+    # --- Step 5: Explanatory Risk Factors (no artificial score inflation) ---
     fi = {name: i for i, name in enumerate(FEATURE_NAMES)}
     risks = []
-    heuristic_penalty = 0.0
 
     if feat_vec[fi["is_https"]] == 0.0:
         risks.append("Insecure plain HTTP connection (no TLS encryption)")
-
     if feat_vec[fi["has_ip_in_url"]] == 1.0:
         risks.append("Raw IP address used as hostname")
-        heuristic_penalty += 0.35
-
     if feat_vec[fi["brand_in_subdomain"]] == 1.0:
         risks.append("Target brand keyword impersonated in subdomain")
-        heuristic_penalty += 0.40
-
     if feat_vec[fi["char_entropy"]] > 3.6 and feat_vec[fi["n_hyphens"]] >= 2:
         risks.append("High character entropy with multiple hyphens")
-        heuristic_penalty += 0.20
-
     if not dns_rec.resolved:
         risks.append("DNS infrastructure verification unconfirmed")
 
-    # Calibrate final risk score: model probability combined with observed security risks
-    final_score = min(1.0, max(0.0, phish_prob + heuristic_penalty))
+    final_score = min(1.0, max(0.0, phish_prob))
 
     # --- Verdict ---
     if final_score >= 0.65:

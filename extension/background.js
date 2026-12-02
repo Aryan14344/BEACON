@@ -1,8 +1,8 @@
-// PhishBP Chrome Extension — Production Background Service Worker (Manifest V3)
+// PhishBP Chrome Extension — Background Service Worker (Manifest V3)
 
 const API_ENDPOINT = "http://127.0.0.1:8000/predict";
 
-// 1. Listen for top-level navigation commits (reliable URL capture)
+// 1. Listen for top-level navigation commits (captures newly loaded URLs)
 chrome.webNavigation.onCommitted.addListener((details) => {
   if (details.frameId === 0 && details.url && details.url.startsWith("http")) {
     inspectUrl(details.url, details.tabId);
@@ -29,27 +29,31 @@ async function inspectUrl(url, tabId) {
     });
     clearTimeout(timeoutId);
 
-    if (!response.ok) {
-      console.warn("PhishBP API error:", response.status);
-      return;
-    }
+    if (!response.ok) return;
 
     const data = await response.json();
 
-    // Cache latest status for popup keyed by tabId string
+    // Cache latest status for popup keyed by tabId
     const key = `tab_${tabId}`;
     await chrome.storage.local.set({ [key]: data });
 
-    // Update Extension Toolbar Badge
-    if (data.verdict === "PHISHING") {
-      chrome.action.setBadgeText({ text: "DANGER", tabId: tabId });
-      chrome.action.setBadgeBackgroundColor({ color: "#D32F2F", tabId: tabId });
-    } else if (data.verdict === "SUSPICIOUS") {
-      chrome.action.setBadgeText({ text: "WARN", tabId: tabId });
-      chrome.action.setBadgeBackgroundColor({ color: "#F57C00", tabId: tabId });
+    // Compute threat score percentage (e.g. 0%, 15%, 98%)
+    const pct = Math.round((data.phishing_score || 0) * 100);
+    const badgeText = `${pct}%`;
+
+    // Update Toolbar Badge with exact percentage
+    chrome.action.setBadgeText({ text: badgeText, tabId: tabId });
+
+    if (chrome.action.setBadgeTextColor) {
+      chrome.action.setBadgeTextColor({ color: "#FFFFFF", tabId: tabId });
+    }
+
+    if (data.verdict === "PHISHING" || pct >= 65) {
+      chrome.action.setBadgeBackgroundColor({ color: "#D32F2F", tabId: tabId }); // Red
+    } else if (data.verdict === "SUSPICIOUS" || pct >= 25) {
+      chrome.action.setBadgeBackgroundColor({ color: "#E65100", tabId: tabId }); // Orange
     } else {
-      chrome.action.setBadgeText({ text: "SAFE", tabId: tabId });
-      chrome.action.setBadgeBackgroundColor({ color: "#388E3C", tabId: tabId });
+      chrome.action.setBadgeBackgroundColor({ color: "#2E7D32", tabId: tabId }); // Green
     }
   } catch (err) {
     console.debug("PhishBP Server offline or query skipped:", err.message);
