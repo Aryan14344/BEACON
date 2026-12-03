@@ -45,7 +45,7 @@ Located in [`scripts/download_large_dataset.py`](../scripts/download_large_datas
    - Printable ASCII characters mapped to integer IDs (`0` = pad, `1` = unknown, `2..96` = ASCII `32..126`) for the Multi-Scale Char-CNN.
 
 ### Step 4: Multi-Relational Graph Construction (No Leakage!)
-- **3 Relation Types (`102,482`–`105,512` edges across `120,000` nodes):**
+- **3 Relation Types (`105,512` edges across `120,000` nodes):**
   - `r = 0`: **Same Registered Domain** (intra-domain links)
   - `r = 1`: **Same TLD / Hosting Bucket** (bounded k-ring, max bucket 40, window 3 to prevent $O(N^2)$ cliques)
   - `r = 2`: **Same Path-Kit Signature** (shared phishing kit / campaign template)
